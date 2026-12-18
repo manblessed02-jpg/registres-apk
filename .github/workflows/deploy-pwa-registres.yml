@@ -1,0 +1,102 @@
+name: Deploy PWA iOS (GitHub Pages)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Compiler & Publier la PWA Web / iOS
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip project if needed
+        run: |
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -iname "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Extracting $ZIP_FILE"
+              unzip -o "$ZIP_FILE"
+            else
+              ls -la
+              exit 1
+            fi
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Patch PWA & iOS Safari tags
+        run: |
+          python3 - << 'PYEOF'
+          import os, json
+
+          # 1. Corriger le chemin du manifest et ajouter les balises iOS Safari
+          with open("index.html", "r", encoding="utf-8") as f:
+              html = f.read()
+
+          html = html.replace('href="/manifest.webmanifest"', 'href="./manifest.webmanifest"')
+          ios_tags = (
+              '    <meta name="mobile-web-app-capable" content="yes" />\n'
+              '    <meta name="apple-mobile-web-app-capable" content="yes" />\n'
+              '    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />\n'
+              '    <meta name="apple-mobile-web-app-title" content="Registre de Classe" />\n'
+              '    <link rel="apple-touch-icon" href="./icon-192.png" />\n'
+          )
+          if "apple-mobile-web-app-capable" not in html:
+              html = html.replace("</head>", ios_tags + "  </head>")
+
+          with open("index.html", "w", encoding="utf-8") as f:
+              f.write(html)
+
+          # 2. S'assurer que manifest.webmanifest utilise des chemins relatifs
+          mp = "public/manifest.webmanifest"
+          if os.path.exists(mp):
+              with open(mp, "r", encoding="utf-8") as f:
+                  m = json.load(f)
+              m["start_url"] = "./"
+              m["scope"] = "./"
+              m["display"] = "standalone"
+              if "icons" in m:
+                  for ic in m["icons"]:
+                      if ic.get("src", "").startswith("/"):
+                          ic["src"] = "." + ic["src"]
+              with open(mp, "w", encoding="utf-8") as f:
+                  json.dump(m, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload dist artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: 'dist'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
